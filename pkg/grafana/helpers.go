@@ -136,6 +136,7 @@ func (ubo UserByOrgResponse) ToUser() User {
 		IsDisabled:    ubo.IsDisabled,
 		LastSeenAt:    ubo.LastSeenAt,
 		LastSeenAtAge: ubo.LastSeenAtAge,
+		CreatedAt:     ubo.CreatedAt,
 		AuthLabels:    ubo.AuthLabels,
 		// UserByOrgResponse.IsExternallySynced is a plain bool, so this pointer is non-nil
 		// by construction, independent of the API. It carries a meaningful value only on the

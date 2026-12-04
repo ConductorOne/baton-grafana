@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -390,4 +391,71 @@ func TestListRolesRejectsUnknownObject(t *testing.T) {
 	if _, _, err := client.ListRoles(context.Background()); err == nil {
 		t.Fatal("expected error for unrecognized object shape")
 	}
+}
+
+// NewClient is the single choke point for instance URL configuration, so
+// scheme-less hostnames are normalized to https:// there and unsupported
+// schemes fail fast with the house error prefix.
+func TestNewClient_HostnameNormalization(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	defer ts.Close()
+
+	tests := []struct {
+		name     string
+		hostname string
+		wantErr  bool
+		wantURL  *url.URL // nil = don't check
+	}{
+		{name: "scheme-less host normalized to https", hostname: "myorg.grafana.net",
+			wantURL: &url.URL{Scheme: "https", Host: "myorg.grafana.net"}},
+		{name: "host with port normalized to https", hostname: "localhost:3000",
+			wantURL: &url.URL{Scheme: "https", Host: "localhost:3000"}},
+		{name: "https passthrough", hostname: "https://grafana.example.com",
+			wantURL: &url.URL{Scheme: "https", Host: "grafana.example.com"}},
+		{name: "http passthrough", hostname: ts.URL, wantURL: mustParseURL(t, ts.URL)},
+		{name: "empty hostname fails fast", hostname: "", wantErr: true},
+		{name: "unsupported scheme fails fast", hostname: "ftp://x", wantErr: true},
+		{name: "single-slash scheme typo fails fast", hostname: "https:/grafana.example.com", wantErr: true},
+		{name: "whitespace trimmed", hostname: "  https://grafana.example.com  ",
+			wantURL: &url.URL{Scheme: "https", Host: "grafana.example.com"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			client, err := NewClient(context.Background(), tc.hostname, "", "", "token")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("expected error, got nil")
+				}
+				if !strings.Contains(err.Error(), "grafana-connector:") {
+					t.Errorf("error %v must use grafana-connector: prefix", err)
+				}
+				if tc.hostname == "ftp://x" && !strings.Contains(err.Error(), "scheme") {
+					t.Errorf("error %v must name the scheme problem", err)
+				}
+				if tc.hostname == "https:/grafana.example.com" && !strings.Contains(err.Error(), "malformed host") {
+					t.Errorf("error %v must name the malformed-host problem", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			if tc.wantURL != nil {
+				got := client.baseUrl
+				if got.Scheme != tc.wantURL.Scheme || got.Host != tc.wantURL.Host {
+					t.Errorf("baseUrl = %v, want scheme=%q host=%q", got, tc.wantURL.Scheme, tc.wantURL.Host)
+				}
+			}
+		})
+	}
+}
+
+func mustParseURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatalf("url.Parse(%q): %v", raw, err)
+	}
+	return u
 }

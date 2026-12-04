@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/conductorone/baton-grafana/pkg/grafana"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -24,6 +25,16 @@ type userBuilder struct {
 	resourceType *v2.ResourceType
 	client       *grafana.Client
 }
+
+// neverSeenWindow is how far lastSeenAt may precede createdAt before the
+// connector treats it as Grafana's never-seen sentinel. The sentinel is always
+// exactly createdAt - 10 years (upstream pkg/services/user/userimpl/
+// legacy_user.go), so a 24h window removes any false positive with zero risk
+// to sentinel detection. The window exists because on HA deployments
+// last_seen_at is written by whichever node served the request while created
+// was written by the node that created the account: an invited user logging in
+// seconds after creation can carry lastSeenAt a few seconds before createdAt.
+var neverSeenWindow = 24 * time.Hour
 
 var _ connectorbuilder.AccountManagerV2 = &userBuilder{}
 
@@ -47,7 +58,7 @@ func (u *userBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 // an external module") is a different concept and is true for every Grafana Cloud
 // user (all carry authLabels:["grafana.com"]); OR-ing it in reported true for every
 // Cloud user and defeated the field's purpose. auth_labels is surfaced separately.
-func userResource(user *grafana.User) (*v2.Resource, error) {
+func userResource(ctx context.Context, user *grafana.User) (*v2.Resource, error) {
 	hasAuthLabels := len(user.AuthLabels) > 0
 	profile := map[string]any{
 		"full_name":     user.Name,
@@ -70,13 +81,55 @@ func userResource(user *grafana.User) (*v2.Resource, error) {
 		status = v2.Status_RESOURCE_STATUS_DISABLED
 	}
 
+	userTraits := []rs.UserTraitOption{
+		rs.WithEmail(user.Email, true),
+	}
+	// Grafana seeds LastSeenAt = timeNow().AddDate(-10, 0, 0) at user and
+	// service-account creation (verified in upstream pkg/services/user/userimpl/
+	// legacy_user.go), and both /api/users and /api/org/users serialize that value
+	// as a real, non-omitempty timestamp. A user who has never logged in therefore
+	// does NOT come back as an empty string or the zero time — it comes back as a
+	// valid RFC3339 timestamp equal to roughly their creation date minus 10 years.
+	// Both endpoints also return the user's creation timestamp ("created"), which
+	// this connector parses alongside lastSeenAt. If lastSeenAt precedes the
+	// account's creation by more than neverSeenWindow, it can only be that
+	// creation-time sentinel, never a real login (the window keeps real
+	// logins that arrive seconds after creation under HA clock skew), so we
+	// omit the Last Login trait rather than report a fabricated
+	// "last login ~10 years ago" for never-seen accounts. The empty-string and
+	// zero-time guards below are kept for legacy Grafana rows where last_seen_at
+	// is genuinely NULL/zero.
+	var created time.Time
+	if user.CreatedAt != "" {
+		if c, err := time.Parse(time.RFC3339, user.CreatedAt); err == nil {
+			created = c
+		}
+	}
+	if user.LastSeenAt != "" {
+		t, err := time.Parse(time.RFC3339, user.LastSeenAt)
+		switch {
+		case err != nil:
+			ctxzap.Extract(ctx).Debug("grafana-connector: unparseable lastSeenAt; omitting last login trait",
+				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.Error(err))
+		case t.IsZero():
+			// Grafana's legacy zero-time "never seen" default — not a real login.
+		case !created.IsZero() && created.Sub(t) > neverSeenWindow:
+			// lastSeenAt precedes account creation by more than the skew
+			// window: Grafana's creation-time -10y sentinel, not a real
+			// login. A real login from seconds ago is kept even under
+			// inter-node clock skew. Omit the trait.
+			ctxzap.Extract(ctx).Debug("grafana-connector: lastSeenAt predates account createdAt (never-seen sentinel); omitting last login trait",
+				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.String("created_at", user.CreatedAt))
+		default:
+			userTraits = append(userTraits, rs.WithLastLogin(t))
+		}
+	}
+
 	return rs.NewUserResource(
 		user.Login,
 		resourceTypeUser,
 		user.ID,
-		[]rs.UserTraitOption{
-			rs.WithEmail(user.Email, true),
-		},
+		userTraits,
 		rs.WithResourceProfile(profile),
 		rs.WithResourceStatus(status, ""),
 	)
@@ -105,7 +158,7 @@ func (u *userBuilder) listCloud(ctx context.Context) ([]*v2.Resource, *rs.SyncOp
 			continue
 		}
 		user := orgUser.ToUser() // ID preserved: UserByOrgResponse.ID (userId) → User.ID
-		ur, err := userResource(&user)
+		ur, err := userResource(ctx, &user)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: cloud: failed to create user resource: %w", err)
 		}
@@ -148,7 +201,7 @@ func (u *userBuilder) listSelfHosted(ctx context.Context, pToken *pagination.Tok
 			continue
 		}
 		// Self-hosted global /api/users omits the native flag — is_externally_synced is omitted.
-		ur, err := userResource(user)
+		ur, err := userResource(ctx, user)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: failed to create resource for user %s: %w", user.Email, err)
 		}
@@ -344,7 +397,7 @@ func (u *userBuilder) createAccountSelfHosted(
 			}
 
 			// We found the user, create a resource for them (self-hosted /api/users).
-			resource, resourceErr := userResource(existingUser)
+			resource, resourceErr := userResource(ctx, existingUser)
 			if resourceErr != nil {
 				l.Error("Failed to create resource for existing user", zap.Error(resourceErr))
 				return nil, nil, annos, fmt.Errorf("grafana-connector: failed to create resource for existing user: %w", resourceErr)
@@ -364,7 +417,7 @@ func (u *userBuilder) createAccountSelfHosted(
 	}
 
 	// Create a resource from the new user (self-hosted CreateUser response).
-	resource, err := userResource(user)
+	resource, err := userResource(ctx, user)
 	if err != nil {
 		l.Error("Failed to create resource for new user", zap.Error(err))
 		return nil, nil, nil, fmt.Errorf("grafana-connector: failed to create resource for new user: %w", err)

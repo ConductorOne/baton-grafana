@@ -26,17 +26,21 @@ type UserOrgResponse struct {
 }
 
 type User struct {
-	ID            int      `json:"id"`
-	UID           string   `json:"uid"`
-	Name          string   `json:"name"`
-	Login         string   `json:"login"`
-	Email         string   `json:"email"`
-	AvatarUrl     string   `json:"avatarUrl"`
-	IsAdmin       bool     `json:"isAdmin"`
-	IsDisabled    bool     `json:"isDisabled"`
-	LastSeenAt    string   `json:"lastSeenAt"`
-	LastSeenAtAge string   `json:"lastSeenAtAge"`
-	AuthLabels    []string `json:"authLabels"`
+	ID            int    `json:"id"`
+	UID           string `json:"uid"`
+	Name          string `json:"name"`
+	Login         string `json:"login"`
+	Email         string `json:"email"`
+	AvatarUrl     string `json:"avatarUrl"`
+	IsAdmin       bool   `json:"isAdmin"`
+	IsDisabled    bool   `json:"isDisabled"`
+	LastSeenAt    string `json:"lastSeenAt"`
+	LastSeenAtAge string `json:"lastSeenAtAge"`
+	// CreatedAt is the account's creation timestamp (UserSearchHitDTO.Created,
+	// json:"created" in upstream Grafana). Parse-only; used to detect Grafana's
+	// creation-time -10y "never seen" lastSeenAt sentinel.
+	CreatedAt  string   `json:"created"`
+	AuthLabels []string `json:"authLabels"`
 	// IsExternallySynced reports whether the user's org role is managed by an
 	// external IdP (role sync). Only the org-users endpoint returns this field;
 	// the global /api/users endpoint omits it entirely from the JSON. It is a
@@ -47,15 +51,19 @@ type User struct {
 }
 
 type UserByOrgResponse struct {
-	ID                 int      `json:"userId"`
-	OrgId              int      `json:"orgId"`
-	Email              string   `json:"email"`
-	Name               string   `json:"name"`
-	AvatarUrl          string   `json:"avatarUrl"`
-	Login              string   `json:"login"`
-	Role               string   `json:"role"`
-	LastSeenAt         string   `json:"lastSeenAt"`
-	LastSeenAtAge      string   `json:"lastSeenAtAge"`
+	ID            int    `json:"userId"`
+	OrgId         int    `json:"orgId"`
+	Email         string `json:"email"`
+	Name          string `json:"name"`
+	AvatarUrl     string `json:"avatarUrl"`
+	Login         string `json:"login"`
+	Role          string `json:"role"`
+	LastSeenAt    string `json:"lastSeenAt"`
+	LastSeenAtAge string `json:"lastSeenAtAge"`
+	// CreatedAt is the account's creation timestamp (OrgUserDTO.Created,
+	// json:"created" in upstream Grafana). Parse-only; used to detect Grafana's
+	// creation-time -10y "never seen" lastSeenAt sentinel.
+	CreatedAt          string   `json:"created"`
 	IsDisabled         bool     `json:"isDisabled"`
 	AuthLabels         []string `json:"authLabels"`
 	IsExternallySynced bool     `json:"isExternallySynced"`
