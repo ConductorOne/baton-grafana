@@ -74,6 +74,25 @@ func userResource(ctx context.Context, user *grafana.User) (*v2.Resource, error)
 	userTraits := []rs.UserTraitOption{
 		rs.WithEmail(user.Email, true),
 	}
+	// Grafana seeds LastSeenAt = timeNow().AddDate(-10, 0, 0) at user and
+	// service-account creation (verified in upstream pkg/services/user/userimpl/
+	// legacy_user.go), and both /api/users and /api/org/users serialize that value
+	// as a real, non-omitempty timestamp. A user who has never logged in therefore
+	// does NOT come back as an empty string or the zero time — it comes back as a
+	// valid RFC3339 timestamp equal to roughly their creation date minus 10 years.
+	// Both endpoints also return the user's creation timestamp ("created"), which
+	// this connector parses alongside lastSeenAt. If lastSeenAt predates the
+	// account's creation, it can only be that creation-time sentinel, never a real
+	// login, so we omit the Last Login trait rather than report a fabricated
+	// "last login ~10 years ago" for never-seen accounts. The empty-string and
+	// zero-time guards below are kept for legacy Grafana rows where last_seen_at
+	// is genuinely NULL/zero.
+	var created time.Time
+	if user.CreatedAt != "" {
+		if c, err := time.Parse(time.RFC3339, user.CreatedAt); err == nil {
+			created = c
+		}
+	}
 	if user.LastSeenAt != "" {
 		t, err := time.Parse(time.RFC3339, user.LastSeenAt)
 		switch {
@@ -81,7 +100,12 @@ func userResource(ctx context.Context, user *grafana.User) (*v2.Resource, error)
 			ctxzap.Extract(ctx).Debug("grafana-connector: unparseable lastSeenAt; omitting last login trait",
 				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.Error(err))
 		case t.IsZero():
-			// Grafana's fabricated "never seen" default — not a real login (I3).
+			// Grafana's legacy zero-time "never seen" default — not a real login.
+		case !created.IsZero() && t.Before(created):
+			// lastSeenAt predates account creation: Grafana's creation-time
+			// -10y sentinel, not a real login. Omit the trait.
+			ctxzap.Extract(ctx).Debug("grafana-connector: lastSeenAt predates account createdAt (never-seen sentinel); omitting last login trait",
+				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.String("created_at", user.CreatedAt))
 		default:
 			userTraits = append(userTraits, rs.WithLastLogin(t))
 		}

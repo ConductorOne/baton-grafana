@@ -472,8 +472,10 @@ func TestListCloud_UnparseableLastSeenAtDoesNotFailSync(t *testing.T) {
 	}
 }
 
-// T5 (I3): Grafana's fabricated zero-time "never seen" default parses as valid
-// RFC3339 but must not produce a Last Login trait.
+// Grafana's legacy zero-time "never seen" default parses as valid
+// RFC3339 but must not produce a Last Login trait. Modern Grafana instead
+// seeds a real creation-time-minus-10-years timestamp (see the createdAt
+// sentinel tests below).
 func TestListSelfHosted_ZeroTimeLastSeenAtOmitsTrait(t *testing.T) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
@@ -498,5 +500,158 @@ func TestListSelfHosted_ZeroTimeLastSeenAtOmitsTrait(t *testing.T) {
 	}
 	if trait := ut.GetLastLogin(); trait != nil {
 		t.Errorf("zero-time lastSeenAt must omit the Last Login trait, got %v", trait.AsTime())
+	}
+}
+
+// Grafana seeds LastSeenAt = timeNow().AddDate(-10, 0, 0) at user creation
+// (upstream pkg/services/user/userimpl/legacy_user.go), so a never-seen user
+// returns a real RFC3339 timestamp ~10 years before their "created" value.
+// The connector must omit the Last Login trait for it rather than fabricate a
+// "last login ~10 years ago".
+func TestListSelfHosted_NeverSeenSentinelOmitsTrait(t *testing.T) {
+	created := time.Now().UTC().Add(-time.Hour)
+	sentinel := created.AddDate(-10, 0, 0)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		writeRaw(w, http.StatusOK, fmt.Sprintf(`[
+			{"id":4,"login":"fresh","email":"fresh@localhost","isDisabled":false,"lastSeenAt":"%s","created":"%s"}
+		]`, sentinel.Format(time.RFC3339), created.Format(time.RFC3339)))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	builder := newUserBuilder(newSelfHostedClientForTest(t, ts))
+	resources, _, err := builder.List(context.Background(), nil, syncAttrs(""))
+	if err != nil {
+		t.Fatalf("List returned unexpected error: %v", err)
+	}
+	if len(resources) != 1 {
+		t.Fatalf("expected 1 resource, got %d", len(resources))
+	}
+	ut, gerr := rs.GetUserTrait(resources[0])
+	if gerr != nil {
+		t.Fatalf("GetUserTrait: %v", gerr)
+	}
+	if trait := ut.GetLastLogin(); trait != nil {
+		t.Errorf("never-seen sentinel lastSeenAt (before createdAt) must omit the Last Login trait, got %v", trait.AsTime())
+	}
+}
+
+// A lastSeenAt AFTER the account's createdAt is a real login and must keep the
+// Last Login trait.
+func TestListSelfHosted_RealLoginKeepsTrait(t *testing.T) {
+	created := time.Now().UTC().Add(-720 * time.Hour)
+	seen := created.AddDate(0, 0, 1)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		writeRaw(w, http.StatusOK, fmt.Sprintf(`[
+			{"id":5,"login":"active","email":"active@localhost","isDisabled":false,"lastSeenAt":"%s","created":"%s"}
+		]`, seen.Format(time.RFC3339), created.Format(time.RFC3339)))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	builder := newUserBuilder(newSelfHostedClientForTest(t, ts))
+	resources, _, err := builder.List(context.Background(), nil, syncAttrs(""))
+	if err != nil {
+		t.Fatalf("List returned unexpected error: %v", err)
+	}
+	if len(resources) != 1 {
+		t.Fatalf("expected 1 resource, got %d", len(resources))
+	}
+	ut, gerr := rs.GetUserTrait(resources[0])
+	if gerr != nil {
+		t.Fatalf("GetUserTrait: %v", gerr)
+	}
+	trait := ut.GetLastLogin()
+	if trait == nil {
+		t.Fatal("expected a Last Login trait for lastSeenAt after createdAt")
+	}
+	if want := seen.Truncate(time.Second); !trait.AsTime().Equal(want) && trait.AsTime().Sub(want).Abs() > time.Second {
+		t.Errorf("last login = %v, want ~%v", trait.AsTime(), want)
+	}
+}
+
+// The sentinel guard must not fire when Grafana returns no "created" value.
+func TestListSelfHosted_CreatedAtAbsentKeepsCurrentBehavior(t *testing.T) {
+	seen := time.Now().UTC().Add(-24 * time.Hour)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		writeRaw(w, http.StatusOK, fmt.Sprintf(`[
+			{"id":6,"login":"nocreated","email":"nc@localhost","isDisabled":false,"lastSeenAt":"%s"}
+		]`, seen.Format(time.RFC3339)))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	builder := newUserBuilder(newSelfHostedClientForTest(t, ts))
+	resources, _, err := builder.List(context.Background(), nil, syncAttrs(""))
+	if err != nil {
+		t.Fatalf("List returned unexpected error: %v", err)
+	}
+	ut, gerr := rs.GetUserTrait(resources[0])
+	if gerr != nil {
+		t.Fatalf("GetUserTrait: %v", gerr)
+	}
+	if trait := ut.GetLastLogin(); trait == nil {
+		t.Error("createdAt absent: lastSeenAt must still produce a Last Login trait")
+	}
+}
+
+// The sentinel guard must not fire when "created" is unparseable — degrade to
+// the previous behavior and keep the trait.
+func TestListSelfHosted_CreatedAtUnparseableKeepsCurrentBehavior(t *testing.T) {
+	seen := time.Now().UTC().Add(-24 * time.Hour)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		writeRaw(w, http.StatusOK, fmt.Sprintf(`[
+			{"id":7,"login":"badcreated","email":"bc@localhost","isDisabled":false,"lastSeenAt":"%s","created":"not-a-time"}
+		]`, seen.Format(time.RFC3339)))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	builder := newUserBuilder(newSelfHostedClientForTest(t, ts))
+	resources, _, err := builder.List(context.Background(), nil, syncAttrs(""))
+	if err != nil {
+		t.Fatalf("List returned unexpected error: %v", err)
+	}
+	ut, gerr := rs.GetUserTrait(resources[0])
+	if gerr != nil {
+		t.Fatalf("GetUserTrait: %v", gerr)
+	}
+	if trait := ut.GetLastLogin(); trait == nil {
+		t.Error("createdAt unparseable: lastSeenAt must still produce a Last Login trait")
+	}
+}
+
+// Cloud path: /api/org/users returns "created" too; the never-seen sentinel is
+// detected the same way.
+func TestListCloud_NeverSeenSentinelOmitsTrait(t *testing.T) {
+	created := time.Now().UTC().Add(-time.Hour)
+	sentinel := created.AddDate(-10, 0, 0)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/org/users", func(w http.ResponseWriter, r *http.Request) {
+		writeRaw(w, http.StatusOK, fmt.Sprintf(`[
+			{"userId":8,"orgId":1,"login":"cloudfresh","email":"cf@localhost","isDisabled":false,"lastSeenAt":"%s","created":"%s"}
+		]`, sentinel.Format(time.RFC3339), created.Format(time.RFC3339)))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	builder := newUserBuilder(newCloudClientForTest(t, ts))
+	resources, _, err := builder.List(context.Background(), nil, syncAttrs(""))
+	if err != nil {
+		t.Fatalf("List returned unexpected error: %v", err)
+	}
+	if len(resources) != 1 {
+		t.Fatalf("expected 1 resource, got %d", len(resources))
+	}
+	ut, gerr := rs.GetUserTrait(resources[0])
+	if gerr != nil {
+		t.Fatalf("GetUserTrait: %v", gerr)
+	}
+	if trait := ut.GetLastLogin(); trait != nil {
+		t.Errorf("never-seen sentinel lastSeenAt (before createdAt) must omit the Last Login trait, got %v", trait.AsTime())
 	}
 }
