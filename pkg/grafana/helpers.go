@@ -52,6 +52,10 @@ var ErrTeamMemberNotFound = errors.New("grafana-client: team member not found")
 // ErrRBACUnavailable is returned when the RBAC API is not available (OSS without Enterprise).
 var ErrRBACUnavailable = errors.New("grafana-client: rbac api unavailable")
 
+// ErrServiceAccountsUnavailable is returned when the instance answers 404 on the
+// service-accounts search endpoint (deployments without service accounts).
+var ErrServiceAccountsUnavailable = errors.New("grafana-client: service accounts api unavailable")
+
 // ErrRBACForbidden is returned when the credential cannot read the RBAC API
 // (HTTP 403: catalog needs `roles:read`, team assignments need `teams.roles:read`).
 var ErrRBACForbidden = errors.New("grafana-client: rbac api forbidden")
@@ -101,8 +105,10 @@ func nextPageToken(pVars *PaginationVars, pageLen uint64) string {
 	return ""
 }
 
-// rbacUnavailable maps HTTP 404 from an access-control endpoint to
-// ErrRBACUnavailable. OSS builds answer 404 on every /api/access-control path.
+// rbacUnavailable maps HTTP 404 from an endpoint that is absent on some
+// deployments to ErrRBACUnavailable. OSS builds answer 404 on every
+// /api/access-control path; instances without service accounts answer 404 on
+// /api/serviceaccounts/search.
 func rbacUnavailable(err error) bool {
 	return status.Code(err) == codes.NotFound
 }

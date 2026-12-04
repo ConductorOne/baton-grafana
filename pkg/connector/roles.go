@@ -11,6 +11,8 @@ import (
 	"github.com/conductorone/baton-sdk/pkg/connectorbuilder"
 	ent "github.com/conductorone/baton-sdk/pkg/types/entitlement"
 	rs "github.com/conductorone/baton-sdk/pkg/types/resource"
+	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
+	"go.uber.org/zap"
 )
 
 var (
@@ -62,10 +64,15 @@ func roleResource(role *grafana.Role) (*v2.Resource, error) {
 func (r *roleBuilder) List(ctx context.Context, _ *v2.ResourceId, _ rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	// Access-control is OptInRequired. When the type is scheduled, an empty
 	// successful List is authoritative and would wipe previously synced roles,
-	// so an absent access-control API must fail the sync instead.
+	// so an absent access-control API surfaces the error — the SDK logs its generic warn, skips the type, and the sync exits 0; an empty successful List is never returned because that would wipe previously synced roles.
 	roles, annos, err := r.client.ListRoles(ctx)
 	if err != nil {
 		if errors.Is(err, grafana.ErrRBACUnavailable) {
+			ctxzap.Extract(ctx).Warn("skipping sync: access-control API is unavailable",
+				zap.String("resource_type", resourceTypeRole.GetId()),
+				zap.String("endpoint", grafana.AccessControlRolesPath),
+				zap.String("effect", "continuing the sync without this resource type"),
+			)
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: Grafana access-control API is unavailable; IRM/OnCall roles require Cloud or Enterprise: %w", err)
 		}
 		return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: failed to list roles: %w", err)

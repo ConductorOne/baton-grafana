@@ -36,8 +36,39 @@ func TestRBACEndpointsMapNotFoundToUnavailable(t *testing.T) {
 	if _, _, err := client.ListRolesForTeam(ctx, 7); !errors.Is(err, ErrRBACUnavailable) {
 		t.Fatalf("ListRolesForTeam: %v", err)
 	}
-	if calls != 2 {
+	if _, _, _, err := client.ListServiceAccounts(ctx, &PaginationVars{Page: 1, Size: 100}); !errors.Is(err, ErrServiceAccountsUnavailable) {
+		t.Fatalf("ListServiceAccounts: %v", err)
+	}
+	if calls != 3 {
 		t.Fatalf("expected one call per method, got %d", calls)
+	}
+}
+
+// A 403 on the service-accounts search endpoint is a permission problem, not
+// an absent API, so it must pass through the plain wrap and NOT take the
+// ErrServiceAccountsUnavailable sentinel.
+func TestListServiceAccountsPlainWrapsForbidden(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"message": "Access denied"})
+	}))
+	defer ts.Close()
+
+	client, err := NewClient(context.Background(), ts.URL, "", "", "token")
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	_, _, _, err = client.ListServiceAccounts(context.Background(), &PaginationVars{Page: 1, Size: 100})
+	if err == nil {
+		t.Fatal("expected error on 403")
+	}
+	if errors.Is(err, ErrServiceAccountsUnavailable) {
+		t.Fatalf("403 must not map to ErrServiceAccountsUnavailable: %v", err)
+	}
+	if !strings.Contains(err.Error(), "grafana-client: list service accounts:") {
+		t.Fatalf("expected plain wrap prefix in error, got: %v", err)
 	}
 }
 

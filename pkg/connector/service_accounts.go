@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -99,6 +100,14 @@ func (s *serviceAccountBuilder) List(ctx context.Context, _ *v2.ResourceId, attr
 		Page: page,
 	})
 	if err != nil {
+		if errors.Is(err, grafana.ErrServiceAccountsUnavailable) {
+			ctxzap.Extract(ctx).Warn("skipping sync: service accounts search API is unavailable",
+				zap.String("resource_type", s.resourceType.GetId()),
+				zap.String("endpoint", grafana.SearchServiceAccountsPath),
+				zap.String("effect", "continuing the sync without this resource type"),
+			)
+			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: service accounts search API is unavailable; instances without service accounts answer 404: %w", err)
+		}
 		return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: failed to list service accounts: %w", err)
 	}
 
