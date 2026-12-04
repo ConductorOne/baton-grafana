@@ -27,12 +27,38 @@ type warnCapture struct {
 func (c *warnCapture) Enabled(zapcore.Level) bool { return true }
 
 func (c *warnCapture) With(fields []zapcore.Field) zapcore.Core {
-	clone := &warnCapture{}
-	c.mu.Lock()
-	clone.entries = append([]zapcore.Entry(nil), c.entries...)
-	c.mu.Unlock()
-	return clone
+	return &withCapture{c, fields}
 }
+
+// withCapture keeps the same sink as its parent so writes through
+// logger.With(...) still land in the parent's capture, per the zapcore.Core
+// With contract.
+type withCapture struct {
+	sink   *warnCapture
+	fields []zapcore.Field
+}
+
+func (w *withCapture) Enabled(lvl zapcore.Level) bool { return w.sink.Enabled(lvl) }
+
+func (w *withCapture) With(fields []zapcore.Field) zapcore.Core {
+	return &withCapture{w.sink, append(append([]zapcore.Field(nil), w.fields...), fields...)}
+}
+
+func (w *withCapture) Check(ent zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if w.Enabled(ent.Level) {
+		return ce.AddCore(ent, w)
+	}
+	return ce
+}
+
+func (w *withCapture) Write(ent zapcore.Entry, fields []zapcore.Field) error {
+	all := make([]zapcore.Field, 0, len(w.fields)+len(fields))
+	all = append(all, w.fields...)
+	all = append(all, fields...)
+	return w.sink.Write(ent, all)
+}
+
+func (w *withCapture) Sync() error { return w.sink.Sync() }
 
 func (c *warnCapture) Check(ent zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
 	if c.Enabled(ent.Level) {
@@ -72,17 +98,19 @@ func observeCtx(captured *warnCapture) context.Context {
 func assertSkipWarn(t *testing.T, captured *warnCapture, msg, resourceType, endpoint string) {
 	t.Helper()
 	// The client layer logs its own warns on a 404 (e.g. base-http-client);
-	// assert the builder's own skip warn by message instead of entry count.
+	// assert the builder's own skip warn by message, and that it appears
+	// exactly once.
 	entries, fields := captured.all()
-	var idx = -1
+	var matches []int
 	for i, e := range entries {
 		if e.Message == msg {
-			idx = i
+			matches = append(matches, i)
 		}
 	}
-	if idx == -1 {
-		t.Fatalf("expected WARN %q, got entries: %v", msg, entries)
+	if len(matches) != 1 {
+		t.Fatalf("expected exactly one WARN %q, got %d: %v", msg, len(matches), entries)
 	}
+	idx := matches[0]
 	if entries[idx].Level != zapcore.WarnLevel {
 		t.Fatalf("expected WARN level for %q, got %s", msg, entries[idx].Level)
 	}
