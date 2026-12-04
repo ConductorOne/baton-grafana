@@ -415,6 +415,7 @@ func TestNewClient_HostnameNormalization(t *testing.T) {
 		{name: "http passthrough", hostname: ts.URL, wantURL: mustParseURL(t, ts.URL)},
 		{name: "empty hostname fails fast", hostname: "", wantErr: true},
 		{name: "unsupported scheme fails fast", hostname: "ftp://x", wantErr: true},
+		{name: "single-slash scheme typo fails fast", hostname: "https:/grafana.example.com", wantErr: true},
 		{name: "whitespace trimmed", hostname: "  https://grafana.example.com  ",
 			wantURL: &url.URL{Scheme: "https", Host: "grafana.example.com"}},
 	}
@@ -431,6 +432,9 @@ func TestNewClient_HostnameNormalization(t *testing.T) {
 				}
 				if tc.hostname == "ftp://x" && !strings.Contains(err.Error(), "scheme") {
 					t.Errorf("error %v must name the scheme problem", err)
+				}
+				if tc.hostname == "https:/grafana.example.com" && !strings.Contains(err.Error(), "malformed host") {
+					t.Errorf("error %v must name the malformed-host problem", err)
 				}
 				return
 			}

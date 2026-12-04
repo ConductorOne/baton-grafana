@@ -26,6 +26,16 @@ type userBuilder struct {
 	client       *grafana.Client
 }
 
+// neverSeenWindow is how far lastSeenAt may precede createdAt before the
+// connector treats it as Grafana's never-seen sentinel. The sentinel is always
+// exactly createdAt - 10 years (upstream pkg/services/user/userimpl/
+// legacy_user.go), so a 24h window removes any false positive with zero risk
+// to sentinel detection. The window exists because on HA deployments
+// last_seen_at is written by whichever node served the request while created
+// was written by the node that created the account: an invited user logging in
+// seconds after creation can carry lastSeenAt a few seconds before createdAt.
+var neverSeenWindow = 24 * time.Hour
+
 var _ connectorbuilder.AccountManagerV2 = &userBuilder{}
 
 // ResourceType returns the Baton resource type for users.
@@ -81,9 +91,11 @@ func userResource(ctx context.Context, user *grafana.User) (*v2.Resource, error)
 	// does NOT come back as an empty string or the zero time — it comes back as a
 	// valid RFC3339 timestamp equal to roughly their creation date minus 10 years.
 	// Both endpoints also return the user's creation timestamp ("created"), which
-	// this connector parses alongside lastSeenAt. If lastSeenAt predates the
-	// account's creation, it can only be that creation-time sentinel, never a real
-	// login, so we omit the Last Login trait rather than report a fabricated
+	// this connector parses alongside lastSeenAt. If lastSeenAt precedes the
+	// account's creation by more than neverSeenWindow, it can only be that
+	// creation-time sentinel, never a real login (the window keeps real
+	// logins that arrive seconds after creation under HA clock skew), so we
+	// omit the Last Login trait rather than report a fabricated
 	// "last login ~10 years ago" for never-seen accounts. The empty-string and
 	// zero-time guards below are kept for legacy Grafana rows where last_seen_at
 	// is genuinely NULL/zero.
@@ -101,9 +113,11 @@ func userResource(ctx context.Context, user *grafana.User) (*v2.Resource, error)
 				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.Error(err))
 		case t.IsZero():
 			// Grafana's legacy zero-time "never seen" default — not a real login.
-		case !created.IsZero() && t.Before(created):
-			// lastSeenAt predates account creation: Grafana's creation-time
-			// -10y sentinel, not a real login. Omit the trait.
+		case !created.IsZero() && created.Sub(t) > neverSeenWindow:
+			// lastSeenAt precedes account creation by more than the skew
+			// window: Grafana's creation-time -10y sentinel, not a real
+			// login. A real login from seconds ago is kept even under
+			// inter-node clock skew. Omit the trait.
 			ctxzap.Extract(ctx).Debug("grafana-connector: lastSeenAt predates account createdAt (never-seen sentinel); omitting last login trait",
 				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.String("created_at", user.CreatedAt))
 		default:

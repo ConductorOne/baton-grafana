@@ -537,6 +537,44 @@ func TestListSelfHosted_NeverSeenSentinelOmitsTrait(t *testing.T) {
 	}
 }
 
+// A lastSeenAt a few seconds BEFORE createdAt is a real login kept despite HA
+// inter-node clock skew (last_seen_at written by whichever node served the
+// request, created by the node that made the account) — well inside the 24h
+// sentinel window, so the Last Login trait must be EMITTED.
+func TestListSelfHosted_ClockSkewLoginKeepsTrait(t *testing.T) {
+	created := time.Now().UTC().Add(-time.Hour)
+	seen := created.Add(-5 * time.Second)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/users", func(w http.ResponseWriter, r *http.Request) {
+		writeRaw(w, http.StatusOK, fmt.Sprintf(`[
+			{"id":6,"login":"skewed","email":"skewed@localhost","isDisabled":false,"lastSeenAt":"%s","created":"%s"}
+		]`, seen.Format(time.RFC3339), created.Format(time.RFC3339)))
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	builder := newUserBuilder(newSelfHostedClientForTest(t, ts))
+	resources, _, err := builder.List(context.Background(), nil, syncAttrs(""))
+	if err != nil {
+		t.Fatalf("List returned unexpected error: %v", err)
+	}
+	if len(resources) != 1 {
+		t.Fatalf("expected 1 resource, got %d", len(resources))
+	}
+	ut, gerr := rs.GetUserTrait(resources[0])
+	if gerr != nil {
+		t.Fatalf("GetUserTrait: %v", gerr)
+	}
+	trait := ut.GetLastLogin()
+	if trait == nil {
+		t.Fatal("skewed real login (lastSeenAt within sentinel window) must keep the Last Login trait, got nil")
+	}
+	// Grafana serializes lastSeenAt as RFC3339 (second precision).
+	if !trait.AsTime().Equal(seen.Truncate(time.Second)) {
+		t.Errorf("Last Login = %v, want %v", trait.AsTime(), seen.Truncate(time.Second))
+	}
+}
+
 // A lastSeenAt AFTER the account's createdAt is a real login and must keep the
 // Last Login trait.
 func TestListSelfHosted_RealLoginKeepsTrait(t *testing.T) {

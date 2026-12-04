@@ -42,6 +42,15 @@ func NewClient(ctx context.Context, hostname, username, password, apiToken strin
 	if baseUrl.Host == "" || (baseUrl.Scheme != "http" && baseUrl.Scheme != "https") {
 		return nil, fmt.Errorf("grafana-connector: invalid instance URL %q: missing or unsupported scheme; use https://<host>", hostname)
 	}
+	// A single-slash typo like "https:/grafana.example.com" lacks "://", so it
+	// is prefixed with "https://" and parses with Host "https:" (Hostname
+	// "https", empty Port) — it would otherwise pass the check above and every
+	// request would dial the literal DNS name "https". Reject a Host that
+	// contains ':' but has no port: bare IPv6 is legitimate but always
+	// bracketed, and a real host:port has a non-empty Port().
+	if strings.Contains(baseUrl.Host, ":") && !strings.HasPrefix(baseUrl.Host, "[") && baseUrl.Port() == "" {
+		return nil, fmt.Errorf("grafana-connector: invalid instance URL %q: malformed host %q (check for a missing slash after the scheme); use https://<host>", hostname, baseUrl.Host)
+	}
 
 	httpClient, err := uhttp.NewClient(ctx, uhttp.WithLogger(true, ctxzap.Extract(ctx)))
 	if err != nil {
