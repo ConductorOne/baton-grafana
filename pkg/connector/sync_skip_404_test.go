@@ -5,10 +5,98 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 
 	"github.com/conductorone/baton-grafana/pkg/grafana"
+	"github.com/grpc-ecosystem/go-grpc-middleware/logging/zap/ctxzap"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
+
+// warnCapture is a minimal in-test zapcore.Core that records every entry
+// written at Warn level — the D6 skip warns — without pulling in
+// zap/zaptest/observer, which is not vendored.
+type warnCapture struct {
+	mu      sync.Mutex
+	entries []zapcore.Entry
+	fields  []map[string]string
+}
+
+func (c *warnCapture) Enabled(zapcore.Level) bool { return true }
+
+func (c *warnCapture) With(fields []zapcore.Field) zapcore.Core {
+	clone := &warnCapture{}
+	c.mu.Lock()
+	clone.entries = append([]zapcore.Entry(nil), c.entries...)
+	c.mu.Unlock()
+	return clone
+}
+
+func (c *warnCapture) Check(ent zapcore.Entry, ce *zapcore.CheckedEntry) *zapcore.CheckedEntry {
+	if c.Enabled(ent.Level) {
+		return ce.AddCore(ent, c)
+	}
+	return ce
+}
+
+func (c *warnCapture) Write(ent zapcore.Entry, fields []zapcore.Field) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := make(map[string]string, len(fields))
+	for _, f := range fields {
+		if f.String != "" {
+			m[f.Key] = f.String
+		}
+	}
+	c.entries = append(c.entries, ent)
+	c.fields = append(c.fields, m)
+	return nil
+}
+
+func (c *warnCapture) Sync() error { return nil }
+
+func (c *warnCapture) all() ([]zapcore.Entry, []map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.entries, c.fields
+}
+
+// observeCtx returns a context whose zap logger records warns into cap.
+func observeCtx(cap *warnCapture) context.Context {
+	return ctxzap.ToContext(context.Background(), zap.New(cap))
+}
+
+// assertSkipWarn checks exactly one WARN with msg and the three D6 fields.
+func assertSkipWarn(t *testing.T, cap *warnCapture, msg, resourceType, endpoint string) {
+	t.Helper()
+	// The client layer logs its own warns on a 404 (e.g. base-http-client);
+	// assert the builder's own skip warn by message instead of entry count.
+	entries, fields := cap.all()
+	var idx = -1
+	for i, e := range entries {
+		if e.Message == msg {
+			idx = i
+		}
+	}
+	if idx == -1 {
+		t.Fatalf("expected WARN %q, got entries: %v", msg, entries)
+	}
+	if entries[idx].Level != zapcore.WarnLevel {
+		t.Fatalf("expected WARN level for %q, got %s", msg, entries[idx].Level)
+	}
+	want := map[string]string{
+		"resource_type": resourceType,
+		"endpoint":      endpoint,
+		"effect":        "continuing the sync without this resource type",
+	}
+	got := fields[idx]
+	for k, v := range want {
+		if got[k] != v {
+			t.Fatalf("warn field %s: want %q, got %q (fields %v)", k, v, got[k], got)
+		}
+	}
+}
 
 // everyPath404Server answers 404 with a JSON error body on every path — the
 // shape an OSS instance answers on /api/access-control/*, or an instance
@@ -30,8 +118,10 @@ func TestRoleList404WarnsAndSkipsUnchanged(t *testing.T) {
 
 	client := newCloudClientForTest(t, ts)
 	builder := newRoleBuilder(client)
+	logs := &warnCapture{}
+	ctx := observeCtx(logs)
 
-	resources, results, err := builder.List(context.Background(), nil, syncAttrs(""))
+	resources, results, err := builder.List(ctx, nil, syncAttrs(""))
 	if err == nil {
 		t.Fatal("expected error on 404")
 	}
@@ -44,6 +134,7 @@ func TestRoleList404WarnsAndSkipsUnchanged(t *testing.T) {
 	if results == nil || results.Annotations == nil {
 		t.Fatalf("expected results with annotations, got results=%v annotations=%v", results, results.Annotations)
 	}
+	assertSkipWarn(t, logs, "skipping sync: access-control API is unavailable", resourceTypeRole.GetId(), grafana.AccessControlRolesPath)
 }
 
 // Mirror of the roles case for service accounts: an instance without service
@@ -56,8 +147,10 @@ func TestServiceAccountList404WarnsAndSkipsUnchanged(t *testing.T) {
 
 	client := newCloudClientForTest(t, ts)
 	builder := newServiceAccountBuilder(client, false)
+	logs := &warnCapture{}
+	ctx := observeCtx(logs)
 
-	resources, results, err := builder.List(context.Background(), nil, syncAttrs(""))
+	resources, results, err := builder.List(ctx, nil, syncAttrs(""))
 	if err == nil {
 		t.Fatal("expected error on 404")
 	}
@@ -70,6 +163,7 @@ func TestServiceAccountList404WarnsAndSkipsUnchanged(t *testing.T) {
 	if results == nil || results.Annotations == nil {
 		t.Fatalf("expected results with annotations, got results=%v annotations=%v", results, results.Annotations)
 	}
+	assertSkipWarn(t, logs, "skipping sync: service accounts search API is unavailable", builder.resourceType.GetId(), grafana.SearchServiceAccountsPath)
 }
 
 // When both endpoints are present, neither List is affected: no error, no
@@ -79,9 +173,9 @@ func TestRoleAndServiceAccountListUnaffectedWhenPresent(t *testing.T) {
 		switch r.URL.Path {
 		case grafana.SearchServiceAccountsPath:
 			writeJSON(w, http.StatusOK, map[string]any{
-				"totalCount":     1,
-				"page":           1,
-				"perPage":        50,
+				"totalCount": 1,
+				"page":       1,
+				"perPage":    50,
 				"serviceAccounts": []map[string]any{
 					{"id": 9, "name": "sa-ci", "login": "sa-9", "role": "Viewer"},
 				},
@@ -103,7 +197,8 @@ func TestRoleAndServiceAccountListUnaffectedWhenPresent(t *testing.T) {
 	defer ts.Close()
 
 	client := newCloudClientForTest(t, ts)
-	ctx := context.Background()
+	logs := &warnCapture{}
+	ctx := observeCtx(logs)
 
 	roles, roleResults, err := newRoleBuilder(client).List(ctx, nil, syncAttrs(""))
 	if err != nil {
@@ -131,5 +226,11 @@ func TestRoleAndServiceAccountListUnaffectedWhenPresent(t *testing.T) {
 	}
 	if saResults == nil || saResults.Annotations == nil {
 		t.Fatal("expected service account results with annotations")
+	}
+	entries, _ := logs.all()
+	for _, e := range entries {
+		if e.Level == zapcore.WarnLevel && len(e.Message) >= len("skipping sync:") && e.Message[:len("skipping sync:")] == "skipping sync:" {
+			t.Fatalf("expected no skip warns on healthy endpoints (AC-3), got: %s", e.Message)
+		}
 	}
 }
