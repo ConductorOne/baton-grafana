@@ -515,6 +515,7 @@ func (c *Client) RemoveUserFromTeam(ctx context.Context, teamID, userID int) (an
 
 // ListServiceAccounts calls GET /api/serviceaccounts/search (page/perpage, 1-based).
 // Page 0 is normalized to 1. nextPage is empty when the page was short.
+// HTTP 404 maps to ErrServiceAccountsUnavailable (instances without service accounts answer 404 on the search endpoint).
 func (c *Client) ListServiceAccounts(ctx context.Context, pVars *PaginationVars) ([]*ServiceAccount, string, annotations.Annotations, error) {
 	normalizeOneBasedPage(pVars)
 	var resp ServiceAccountSearchResponse
@@ -527,6 +528,9 @@ func (c *Client) ListServiceAccounts(ctx context.Context, pVars *PaginationVars)
 		pVars,
 	)
 	if err != nil {
+		if rbacUnavailable(err) {
+			return nil, "", annos, fmt.Errorf("%w: %w", ErrServiceAccountsUnavailable, err)
+		}
 		return nil, "", annos, fmt.Errorf("grafana-client: list service accounts: %w", err)
 	}
 
