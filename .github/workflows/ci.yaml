@@ -7,7 +7,7 @@ jobs:
     # 1) Spin up a Grafana container as a service
     services:
       grafana:
-        image: grafana/grafana:latest
+        image: grafana/grafana:13.1.0
         ports:
           - 3000:3000
         env:
