@@ -15,8 +15,9 @@ import (
 )
 
 // warnCapture is a minimal in-test zapcore.Core that records every entry
-// written at Warn level — the D6 skip warns — without pulling in
-// zap/zaptest/observer, which is not vendored.
+// written at Warn level — the unavailability warns (sync fails; C1 retains the
+// last successful sync state) — without pulling in zap/zaptest/observer, which
+// is not vendored.
 type warnCapture struct {
 	mu      sync.Mutex
 	entries []zapcore.Entry
@@ -111,7 +112,7 @@ func everyPath404Server(t *testing.T) *httptest.Server {
 // On deployments without an access-control API the roles List answers 404. The
 // builder must keep returning the error (never an empty successful List, which
 // would wipe previously synced roles), annotate the results, and also warn
-// locally so the skip is visible in the connector's own logs.
+// locally so the failure is visible in the connector's own logs.
 func TestRoleList404WarnsAndReturnsError(t *testing.T) {
 	ts := everyPath404Server(t)
 	defer ts.Close()
@@ -227,10 +228,17 @@ func TestRoleAndServiceAccountListUnaffectedWhenPresent(t *testing.T) {
 	if saResults == nil || saResults.Annotations == nil {
 		t.Fatal("expected service account results with annotations")
 	}
-	entries, _ := logs.all()
-	for _, e := range entries {
-		if e.Level == zapcore.WarnLevel && len(e.Message) >= len("skipping sync:") && e.Message[:len("skipping sync:")] == "skipping sync:" {
-			t.Fatalf("expected no skip warns on healthy endpoints (AC-3), got: %s", e.Message)
+	entries, fields := logs.all()
+	for i, e := range entries {
+		if e.Level != zapcore.WarnLevel {
+			continue
+		}
+		if e.Message == "Grafana access-control API is unavailable" ||
+			e.Message == "service accounts search API is unavailable" {
+			t.Fatalf("expected no unavailability warns on healthy endpoints (AC-3), got: %s", e.Message)
+		}
+		if fields[i]["effect"] != "" {
+			t.Fatalf("expected no effect-annotated warns on healthy endpoints (AC-3), got: %s (effect=%s)", e.Message, fields[i]["effect"])
 		}
 	}
 }
