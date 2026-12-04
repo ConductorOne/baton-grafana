@@ -173,7 +173,7 @@ func (o *orgBuilder) Grants(ctx context.Context, parentResource *v2.Resource, _ 
 		// Convert UserByOrg to User only when needed. Only ur.Id is used for the
 		// grant; the profile is discarded here.
 		user := userByOrg.ToUser()
-		ur, err := userResource(&user)
+		ur, err := userResource(ctx, &user)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: failed to generate user resource for %s: %w", user.Email, err)
 		}

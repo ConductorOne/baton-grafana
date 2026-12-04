@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/conductorone/baton-grafana/pkg/grafana"
 	v2 "github.com/conductorone/baton-sdk/pb/c1/connector/v2"
@@ -47,7 +48,7 @@ func (u *userBuilder) ResourceType(_ context.Context) *v2.ResourceType {
 // an external module") is a different concept and is true for every Grafana Cloud
 // user (all carry authLabels:["grafana.com"]); OR-ing it in reported true for every
 // Cloud user and defeated the field's purpose. auth_labels is surfaced separately.
-func userResource(user *grafana.User) (*v2.Resource, error) {
+func userResource(ctx context.Context, user *grafana.User) (*v2.Resource, error) {
 	hasAuthLabels := len(user.AuthLabels) > 0
 	profile := map[string]any{
 		"full_name":     user.Name,
@@ -70,13 +71,27 @@ func userResource(user *grafana.User) (*v2.Resource, error) {
 		status = v2.Status_RESOURCE_STATUS_DISABLED
 	}
 
+	userTraits := []rs.UserTraitOption{
+		rs.WithEmail(user.Email, true),
+	}
+	if user.LastSeenAt != "" {
+		t, err := time.Parse(time.RFC3339, user.LastSeenAt)
+		switch {
+		case err != nil:
+			ctxzap.Extract(ctx).Debug("grafana-connector: unparseable lastSeenAt; omitting last login trait",
+				zap.String("login", user.Login), zap.String("last_seen_at", user.LastSeenAt), zap.Error(err))
+		case t.IsZero():
+			// Grafana's fabricated "never seen" default — not a real login (I3).
+		default:
+			userTraits = append(userTraits, rs.WithLastLogin(t))
+		}
+	}
+
 	return rs.NewUserResource(
 		user.Login,
 		resourceTypeUser,
 		user.ID,
-		[]rs.UserTraitOption{
-			rs.WithEmail(user.Email, true),
-		},
+		userTraits,
 		rs.WithResourceProfile(profile),
 		rs.WithResourceStatus(status, ""),
 	)
@@ -105,7 +120,7 @@ func (u *userBuilder) listCloud(ctx context.Context) ([]*v2.Resource, *rs.SyncOp
 			continue
 		}
 		user := orgUser.ToUser() // ID preserved: UserByOrgResponse.ID (userId) → User.ID
-		ur, err := userResource(&user)
+		ur, err := userResource(ctx, &user)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: cloud: failed to create user resource: %w", err)
 		}
@@ -148,7 +163,7 @@ func (u *userBuilder) listSelfHosted(ctx context.Context, pToken *pagination.Tok
 			continue
 		}
 		// Self-hosted global /api/users omits the native flag — is_externally_synced is omitted.
-		ur, err := userResource(user)
+		ur, err := userResource(ctx, user)
 		if err != nil {
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: failed to create resource for user %s: %w", user.Email, err)
 		}
@@ -344,7 +359,7 @@ func (u *userBuilder) createAccountSelfHosted(
 			}
 
 			// We found the user, create a resource for them (self-hosted /api/users).
-			resource, resourceErr := userResource(existingUser)
+			resource, resourceErr := userResource(ctx, existingUser)
 			if resourceErr != nil {
 				l.Error("Failed to create resource for existing user", zap.Error(resourceErr))
 				return nil, nil, annos, fmt.Errorf("grafana-connector: failed to create resource for existing user: %w", resourceErr)
@@ -364,7 +379,7 @@ func (u *userBuilder) createAccountSelfHosted(
 	}
 
 	// Create a resource from the new user (self-hosted CreateUser response).
-	resource, err := userResource(user)
+	resource, err := userResource(ctx, user)
 	if err != nil {
 		l.Error("Failed to create resource for new user", zap.Error(err))
 		return nil, nil, nil, fmt.Errorf("grafana-connector: failed to create resource for new user: %w", err)

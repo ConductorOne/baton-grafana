@@ -156,7 +156,7 @@ func TestGrantCloud_IdempotentWhenSameRole(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	principal, err := userResource(&grafana.User{ID: 42, Login: "alice", Email: "alice@example.com"})
+	principal, err := userResource(context.Background(), &grafana.User{ID: 42, Login: "alice", Email: "alice@example.com"})
 	if err != nil {
 		t.Fatalf("userResource: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestGrantCloud_RoleChangeSuccess(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	principal, err := userResource(&grafana.User{ID: 42, Login: "alice", Email: "alice@example.com"})
+	principal, err := userResource(context.Background(), &grafana.User{ID: 42, Login: "alice", Email: "alice@example.com"})
 	if err != nil {
 		t.Fatalf("userResource: %v", err)
 	}
@@ -234,7 +234,7 @@ func TestGrantCloud_ExternallySyncedRoleChange(t *testing.T) {
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
 
-	principal, err := userResource(&grafana.User{ID: 42, Login: "alice", Email: "alice@example.com"})
+	principal, err := userResource(context.Background(), &grafana.User{ID: 42, Login: "alice", Email: "alice@example.com"})
 	if err != nil {
 		t.Fatalf("userResource: %v", err)
 	}
@@ -362,7 +362,7 @@ func TestUserResource_SurfacesExternalSyncOnProfile(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r, err := userResource(&tc.user)
+			r, err := userResource(context.Background(), &tc.user)
 			if err != nil {
 				t.Fatalf("userResource returned unexpected error: %v", err)
 			}

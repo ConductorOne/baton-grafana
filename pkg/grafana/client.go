@@ -31,9 +31,16 @@ type Client struct {
 // When apiToken is non-empty the client operates in Cloud mode (Bearer auth).
 // When apiToken is empty the client operates in self-hosted mode (Basic auth).
 func NewClient(ctx context.Context, hostname, username, password, apiToken string) (*Client, error) {
+	hostname = strings.TrimSpace(hostname)
+	if hostname != "" && !strings.Contains(hostname, "://") {
+		hostname = "https://" + hostname
+	}
 	baseUrl, err := url.Parse(hostname)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("grafana-connector: invalid instance URL %q: %w", hostname, err)
+	}
+	if baseUrl.Host == "" || (baseUrl.Scheme != "http" && baseUrl.Scheme != "https") {
+		return nil, fmt.Errorf("grafana-connector: invalid instance URL %q: missing or unsupported scheme; use https://<host>", hostname)
 	}
 
 	httpClient, err := uhttp.NewClient(ctx, uhttp.WithLogger(true, ctxzap.Extract(ctx)))
