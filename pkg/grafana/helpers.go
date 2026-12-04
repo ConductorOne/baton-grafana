@@ -105,10 +105,11 @@ func nextPageToken(pVars *PaginationVars, pageLen uint64) string {
 	return ""
 }
 
-// rbacUnavailable maps HTTP 404 from an endpoint that is absent on some
-// deployments to ErrRBACUnavailable. OSS builds answer 404 on every
-// /api/access-control path; instances without service accounts answer 404 on
-// /api/serviceaccounts/search.
+// rbacUnavailable reports whether err carries HTTP 404 (gRPC code NotFound)
+// from an endpoint that is absent on some deployments: OSS builds answer 404
+// on every /api/access-control path, and instances without service accounts
+// answer 404 on /api/serviceaccounts/search. It classifies only; callers map
+// the error onto the matching sentinel.
 func rbacUnavailable(err error) bool {
 	return status.Code(err) == codes.NotFound
 }

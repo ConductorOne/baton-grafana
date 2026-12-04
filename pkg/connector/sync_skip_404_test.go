@@ -62,17 +62,17 @@ func (c *warnCapture) all() ([]zapcore.Entry, []map[string]string) {
 	return c.entries, c.fields
 }
 
-// observeCtx returns a context whose zap logger records warns into cap.
-func observeCtx(cap *warnCapture) context.Context {
-	return ctxzap.ToContext(context.Background(), zap.New(cap))
+// observeCtx returns a context whose zap logger records warns into captured.
+func observeCtx(captured *warnCapture) context.Context {
+	return ctxzap.ToContext(context.Background(), zap.New(captured))
 }
 
 // assertSkipWarn checks exactly one WARN with msg and the three D6 fields.
-func assertSkipWarn(t *testing.T, cap *warnCapture, msg, resourceType, endpoint string) {
+func assertSkipWarn(t *testing.T, captured *warnCapture, msg, resourceType, endpoint string) {
 	t.Helper()
 	// The client layer logs its own warns on a 404 (e.g. base-http-client);
 	// assert the builder's own skip warn by message instead of entry count.
-	entries, fields := cap.all()
+	entries, fields := captured.all()
 	var idx = -1
 	for i, e := range entries {
 		if e.Message == msg {
@@ -88,7 +88,7 @@ func assertSkipWarn(t *testing.T, cap *warnCapture, msg, resourceType, endpoint 
 	want := map[string]string{
 		"resource_type": resourceType,
 		"endpoint":      endpoint,
-		"effect":        "continuing the sync without this resource type",
+		"effect":        "sync failed; prior state retained",
 	}
 	got := fields[idx]
 	for k, v := range want {
@@ -112,7 +112,7 @@ func everyPath404Server(t *testing.T) *httptest.Server {
 // builder must keep returning the error (never an empty successful List, which
 // would wipe previously synced roles), annotate the results, and also warn
 // locally so the skip is visible in the connector's own logs.
-func TestRoleList404WarnsAndSkipsUnchanged(t *testing.T) {
+func TestRoleList404WarnsAndReturnsError(t *testing.T) {
 	ts := everyPath404Server(t)
 	defer ts.Close()
 
@@ -134,14 +134,14 @@ func TestRoleList404WarnsAndSkipsUnchanged(t *testing.T) {
 	if results == nil || results.Annotations == nil {
 		t.Fatalf("expected results with annotations, got results=%v annotations=%v", results, results.Annotations)
 	}
-	assertSkipWarn(t, logs, "skipping sync: access-control API is unavailable", resourceTypeRole.GetId(), grafana.AccessControlRolesPath)
+	assertSkipWarn(t, logs, "Grafana access-control API is unavailable", resourceTypeRole.GetId(), grafana.AccessControlRolesPath)
 }
 
 // Mirror of the roles case for service accounts: an instance without service
 // accounts answers 404 on /api/serviceaccounts/search, which maps to
 // ErrServiceAccountsUnavailable at the client and warns here while the error
 // return stays unchanged.
-func TestServiceAccountList404WarnsAndSkipsUnchanged(t *testing.T) {
+func TestServiceAccountList404WarnsAndReturnsError(t *testing.T) {
 	ts := everyPath404Server(t)
 	defer ts.Close()
 
@@ -163,7 +163,7 @@ func TestServiceAccountList404WarnsAndSkipsUnchanged(t *testing.T) {
 	if results == nil || results.Annotations == nil {
 		t.Fatalf("expected results with annotations, got results=%v annotations=%v", results, results.Annotations)
 	}
-	assertSkipWarn(t, logs, "skipping sync: service accounts search API is unavailable", builder.resourceType.GetId(), grafana.SearchServiceAccountsPath)
+	assertSkipWarn(t, logs, "service accounts search API is unavailable", builder.resourceType.GetId(), grafana.SearchServiceAccountsPath)
 }
 
 // When both endpoints are present, neither List is affected: no error, no

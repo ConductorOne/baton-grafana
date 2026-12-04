@@ -64,14 +64,15 @@ func roleResource(role *grafana.Role) (*v2.Resource, error) {
 func (r *roleBuilder) List(ctx context.Context, _ *v2.ResourceId, _ rs.SyncOpAttrs) ([]*v2.Resource, *rs.SyncOpResults, error) {
 	// Access-control is OptInRequired. When the type is scheduled, an empty
 	// successful List is authoritative and would wipe previously synced roles,
-	// so an absent access-control API surfaces the error — the SDK logs its generic warn, skips the type, and the sync exits 0; an empty successful List is never returned because that would wipe previously synced roles.
+	// so an absent access-control API surfaces the error and the sync fails;
+	// C1 retains the last successful sync state until a sync succeeds.
 	roles, annos, err := r.client.ListRoles(ctx)
 	if err != nil {
 		if errors.Is(err, grafana.ErrRBACUnavailable) {
-			ctxzap.Extract(ctx).Warn("skipping sync: access-control API is unavailable",
+			ctxzap.Extract(ctx).Warn("Grafana access-control API is unavailable",
 				zap.String("resource_type", resourceTypeRole.GetId()),
 				zap.String("endpoint", grafana.AccessControlRolesPath),
-				zap.String("effect", "continuing the sync without this resource type"),
+				zap.String("effect", "sync failed; prior state retained"),
 			)
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: Grafana access-control API is unavailable; IRM/OnCall roles require Cloud or Enterprise: %w", err)
 		}

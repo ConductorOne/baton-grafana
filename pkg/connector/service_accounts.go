@@ -101,10 +101,10 @@ func (s *serviceAccountBuilder) List(ctx context.Context, _ *v2.ResourceId, attr
 	})
 	if err != nil {
 		if errors.Is(err, grafana.ErrServiceAccountsUnavailable) {
-			ctxzap.Extract(ctx).Warn("skipping sync: service accounts search API is unavailable",
+			ctxzap.Extract(ctx).Warn("service accounts search API is unavailable",
 				zap.String("resource_type", s.resourceType.GetId()),
 				zap.String("endpoint", grafana.SearchServiceAccountsPath),
-				zap.String("effect", "continuing the sync without this resource type"),
+				zap.String("effect", "sync failed; prior state retained"),
 			)
 			return nil, &rs.SyncOpResults{Annotations: annos}, fmt.Errorf("grafana-connector: service accounts search API is unavailable; instances without service accounts answer 404: %w", err)
 		}
