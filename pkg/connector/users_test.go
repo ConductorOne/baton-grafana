@@ -369,6 +369,11 @@ func TestListCloud_UserWithLastSeenAtGetsLastLoginTrait(t *testing.T) {
 	if !got.AsTime().Equal(want) {
 		t.Errorf("last login = %v, want %v", got.AsTime(), want)
 	}
+	// Regression guard: rebuilding the trait slice must keep the email trait.
+	emails := ut.GetEmails()
+	if len(emails) != 1 || emails[0].GetAddress() != "carol@example.com" || !emails[0].GetIsPrimary() {
+		t.Errorf("email trait lost or wrong after trait-slice rebuild: %v", emails)
+	}
 }
 
 // T2: an empty lastSeenAt must NOT fabricate a Last Login trait.
