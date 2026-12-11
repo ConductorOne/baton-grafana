@@ -7,7 +7,7 @@
 `baton-grafana` is a connector built using the [Baton SDK](https://github.com/conductorone/baton-sdk).
 It enables seamless integration with **Grafana** for retrieving users, organizations, and access permissions.
 
-Check out [Baton](https://github.com/conductorone/baton) to learn more about the project.
+Check out [Baton](https://github.com/conductorone/baton-sdk) to learn more about the project.
 
 ---
 
@@ -64,10 +64,8 @@ You can install `baton-grafana` using **Homebrew**, **Docker**, or directly from
       -e BATON_API_TOKEN=<service account token> \
       public.ecr.aws/conductorone/baton-grafana:latest -f "/out/sync.c1z"
 
-    docker run --rm -v $(pwd):/out ghcr.io/conductorone/baton:latest -f "/out/sync.c1z" resources
-
 ### From Source
-    go install github.com/conductorone/baton/cmd/baton@main
+    git clone --depth 1 https://github.com/ConductorOne/baton-sdk && (cd baton-sdk && go install ./cmd/baton)
     go install github.com/conductorone/baton-grafana/cmd/baton-grafana@main
 
     baton-grafana
